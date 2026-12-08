@@ -94,6 +94,7 @@ Ajanvarausjärjestelmä Espoon Vihreiden tapahtumiin. Varaajat valitsevat aikasl
 | L | Max slotteja per varaus |
 | M | Apusarake: `=ARRAYFORMULA(IF(C2:C<>"";TEXT(D2:D;"DD.MM.YYYY")&" — "&C2:C;""))` (Yhteenveto-dropdownia varten) |
 | N | Näytä osallistujat -ruksi. TRUE/tyhjä (oletus) = osallistujien nimet näkyvät nettisivulla ja jokainen osallistuja saa tapahtumapäivänä sähköpostin muista samaan aikaslottiin ilmoittautuneista. FALSE = kumpikaan ei tapahdu tälle tapahtumalle (järjestäjän oma yhteenvetoviesti lähtee silti aina). |
+| O | Lisäkysymys (valinnainen), esim. "Osallistutko jatkoille?". Jos täytetty, varauslomakkeella näytetään pakollinen Kyllä/Ei-valinta. Vastaus tallentuu Varaukset H:hon ja näkyy vahvistusviesteissä sekä järjestäjän tapahtumapäivän listassa (Kyllä-vastanneet laskettuna kerran per sähköposti). |
 
 ### Varaukset-välilehti
 | Sarake | Sisältö |
@@ -105,6 +106,7 @@ Ajanvarausjärjestelmä Espoon Vihreiden tapahtumiin. Varaajat valitsevat aikasl
 | E | Varauksen aikaleima |
 | F | Peruttu (TRUE/FALSE) |
 | G | Puhelinnumero |
+| H | Lisäkysymyksen vastaus (Kyllä/Ei, tyhjä jos tapahtumalla ei lisäkysymystä). Tallentuu jokaiselle slottiriville. |
 
 ### Koodit-välilehti
 Sähköpostivahvistuskoodit "Omat varaukset" -toimintoa varten.

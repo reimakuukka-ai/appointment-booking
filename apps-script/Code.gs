@@ -119,6 +119,7 @@ function doGet(e) {
     var durationMin = parseInt(r[10]) || 60;
     var maxSlotsPerBooking = parseInt(r[11]) || 1;
     var showParticipants = r[13] !== false; // N-sarake: tyhjä/täyttämätön = näytä (oletus)
+    var lisakysymys = String(r[14] || '').trim(); // O-sarake: valinnainen kyllä/ei-lisäkysymys
 
     var slotStarts = generateSlots(startTime, endTime, durationMin);
     var slots = slotStarts.map(function(st) {
@@ -134,7 +135,7 @@ function doGet(e) {
       };
     });
 
-    events.push({ name: name, date: date, maxSlotsPerBooking: maxSlotsPerBooking, paikkakunta: paikkakunta, osoite: osoite, kuvaus: kuvaus, slots: slots });
+    events.push({ name: name, date: date, maxSlotsPerBooking: maxSlotsPerBooking, paikkakunta: paikkakunta, osoite: osoite, kuvaus: kuvaus, lisakysymys: lisakysymys, slots: slots });
   }
 
   return ContentService
@@ -341,7 +342,7 @@ function addToGoogleCalendar(email, eventName, date, slots, location) {
   }
 }
 
-function sendConfirmationEmail(email, name, eventName, date, slots, paikkakunta, osoite) {
+function sendConfirmationEmail(email, name, eventName, date, slots, paikkakunta, osoite, lisakysymys, lisavastaus) {
   var location = [osoite, paikkakunta].filter(Boolean).join(', ');
 
   var parts = date.split('-');
@@ -351,6 +352,8 @@ function sendConfirmationEmail(email, name, eventName, date, slots, paikkakunta,
     return '* ' + s.startTime + '-' + s.endTime;
   }).join('\n');
 
+  var lisaLine = lisakysymys ? lisakysymys + ' ' + (lisavastaus || '—') + '\n' : '';
+
   var subject = 'Varausvahvistus: ' + eventName + ' ' + formattedDate;
 
   var body = 'Hei ' + name + ',\n\n'
@@ -358,7 +361,8 @@ function sendConfirmationEmail(email, name, eventName, date, slots, paikkakunta,
     + 'Tapahtuma: ' + eventName + '\n'
     + 'Paivamaara: ' + formattedDate + '\n'
     + (location ? 'Paikka: ' + location + '\n' : '')
-    + 'Varatut ajat:\n' + slotLines + '\n\n'
+    + 'Varatut ajat:\n' + slotLines + '\n'
+    + (lisaLine ? lisaLine : '') + '\n'
     + 'Voit tarkastella ja perua varauksesi osoitteessa:\n'
     + CONFIG.BOOKING_URL + '\n\n'
     + 'Kalenterikutsu on liitetty tahan viestiin.\n\n'
@@ -381,7 +385,8 @@ function sendConfirmationEmail(email, name, eventName, date, slots, paikkakunta,
     + 'Tapahtuma: ' + eventName + '\n'
     + 'Paivamaara: ' + formattedDate + '\n'
     + (location ? 'Paikka: ' + location + '\n' : '')
-    + 'Varatut ajat:\n' + slotLines + '\n\n'
+    + 'Varatut ajat:\n' + slotLines + '\n'
+    + (lisaLine ? lisaLine : '') + '\n'
     + 'Kalenterikutsu liitteena.';
 
   GmailApp.sendEmail(CONFIG.ORGANIZER_EMAIL, 'Uusi varaus: ' + eventName + ' ' + formattedDate, organizerBody, {
@@ -415,7 +420,8 @@ function sendEventDaySummary() {
         name: String(r[2]),
         paikkakunta: String(r[6] || ''),
         osoite: String(r[7] || ''),
-        showParticipants: r[13] !== false // N-sarake: tyhjä/täyttämätön = näytä (oletus)
+        showParticipants: r[13] !== false, // N-sarake: tyhjä/täyttämätön = näytä (oletus)
+        lisakysymys: String(r[14] || '').trim() // O-sarake
       });
     }
   }
@@ -443,7 +449,8 @@ function sendEventDaySummary() {
           nimi: String(row[0]),
           email: String(row[1]),
           puhelin: String(row[6] || '—'),
-          aika: String(row[3]).split(' ')[1] || ''
+          aika: String(row[3]).split(' ')[1] || '',
+          lisavastaus: String(row[7] || '')
         });
       }
     }
@@ -452,10 +459,23 @@ function sendEventDaySummary() {
       body += 'Ei varauksia.\n\n';
     } else {
       participants.sort(function(a, b) { return a.aika.localeCompare(b.aika); });
+      var lisakysymys = todaysEvents[j].lisakysymys;
       for (var p = 0; p < participants.length; p++) {
-        body += participants[p].aika + ' — ' + participants[p].nimi + ' | ' + participants[p].puhelin + '\n';
+        body += participants[p].aika + ' — ' + participants[p].nimi + ' | ' + participants[p].puhelin
+          + (lisakysymys ? ' | ' + (participants[p].lisavastaus || '—') : '') + '\n';
       }
-      body += '\nYhteensä: ' + participants.length + ' osallistujaa\n\n';
+      body += '\nYhteensä: ' + participants.length + ' osallistujaa\n';
+      if (lisakysymys) {
+        // Sama henkilö voi olla usealla slottirivillä — lasketaan sähköpostin perusteella kerran
+        var kylla = {};
+        for (var q = 0; q < participants.length; q++) {
+          if (participants[q].lisavastaus === 'Kyllä') kylla[participants[q].email.toLowerCase()] = participants[q].nimi;
+        }
+        var kyllaNimet = Object.keys(kylla).map(function(k) { return kylla[k]; });
+        body += lisakysymys + ' Kyllä: ' + kyllaNimet.length
+          + (kyllaNimet.length ? ' (' + kyllaNimet.join(', ') + ')' : '') + '\n';
+      }
+      body += '\n';
 
       // Lähetä lista myös jokaiselle osallistujalle — vain jos N-sarake sallii
       if (todaysEvents[j].showParticipants) {
@@ -695,16 +715,18 @@ function doPost(e) {
     var timestamp = new Date().toISOString();
 
     var puhelinnumero = body.puhelinnumero || '';
+    var lisakysymys = body.lisakysymys || '';
+    var lisavastaus = body.lisavastaus || ''; // 'Kyllä' / 'Ei' / ''
     // Muunna päivämäärä DD.MM.YYYY-muotoon tallennusta varten
     var dateParts = date.split('-');
     var formattedDate = dateParts.length === 3
       ? dateParts[2] + '.' + dateParts[1] + '.' + dateParts[0]
       : date;
     for (var i = 0; i < selectedSlots.length; i++) {
-      bookingSheet.appendRow([name, email, eventName, formattedDate + ' ' + selectedSlots[i], timestamp, false, puhelinnumero]);
+      bookingSheet.appendRow([name, email, eventName, formattedDate + ' ' + selectedSlots[i], timestamp, false, puhelinnumero, lisavastaus]);
     }
 
-    sendConfirmationEmail(email, name, eventName, date, slotDetails, paikkakunta, osoite);
+    sendConfirmationEmail(email, name, eventName, date, slotDetails, paikkakunta, osoite, lisakysymys, lisavastaus);
 
     var location = [osoite, paikkakunta].filter(Boolean).join(', ');
     addToGoogleCalendar(CONFIG.ORGANIZER_EMAIL, eventName, date, slotDetails, location);

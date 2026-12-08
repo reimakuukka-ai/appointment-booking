@@ -4,7 +4,7 @@ import { addBookings, areSlotsAvailable, getEvents } from '@/lib/googleSheets';
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
-    const { name, email, puhelinnumero, eventName, date, selectedSlots } = body;
+    const { name, email, puhelinnumero, eventName, date, selectedSlots, lisavastaus } = body;
 
     // Basic validation
     if (!name?.trim() || !email?.trim() || !eventName?.trim() || !date?.trim()) {
@@ -43,6 +43,14 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const lisakysymys = event.lisakysymys?.trim() || '';
+    if (lisakysymys && lisavastaus !== 'Kyllä' && lisavastaus !== 'Ei') {
+      return NextResponse.json(
+        { error: `Vastaa kysymykseen: ${lisakysymys}` },
+        { status: 400 }
+      );
+    }
+
     // Re-check availability (race condition guard)
     const { available, fullSlot } = await areSlotsAvailable(eventName, date, selectedSlots);
     if (!available) {
@@ -67,6 +75,8 @@ export async function POST(request: NextRequest) {
       paikkakunta: event.paikkakunta,
       osoite: event.osoite,
       slotDetails,
+      lisakysymys,
+      lisavastaus: lisakysymys ? lisavastaus : '',
     });
 
     return NextResponse.json(

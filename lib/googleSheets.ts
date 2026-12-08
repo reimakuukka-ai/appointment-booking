@@ -14,6 +14,7 @@ export interface Event {
   maxSlotsPerBooking: number;
   paikkakunta?: string;
   osoite?: string;
+  lisakysymys?: string; // Tapahtumat O-sarake: valinnainen kyllä/ei-kysymys
   slots: EventSlot[];
 }
 
@@ -27,6 +28,8 @@ export interface BookingRequest {
   paikkakunta?: string;
   osoite?: string;
   slotDetails?: { startTime: string; endTime: string }[];
+  lisakysymys?: string;
+  lisavastaus?: 'Kyllä' | 'Ei' | '';
 }
 
 function formatDate(raw: string): string {

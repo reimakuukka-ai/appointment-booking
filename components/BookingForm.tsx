@@ -40,7 +40,7 @@ function TietosuojaAccordion() {
 
           <div>
             <p className="font-medium text-gray-700">Kerättävät tiedot</p>
-            <p>Nimi, sähköpostiosoite, vapaaehtoinen puhelinnumero sekä varattu tapahtuma, päivämäärä ja aikaslotti.</p>
+            <p>Nimi, sähköpostiosoite, vapaaehtoinen puhelinnumero, varattu tapahtuma, päivämäärä ja aikaslotti sekä vastaus mahdolliseen tapahtumakohtaiseen lisäkysymykseen.</p>
           </div>
 
           <div>
@@ -93,6 +93,8 @@ export default function BookingForm({ event, onSuccess, onBack }: Props) {
   const [email, setEmail] = useState('');
   const [puhelinnumero, setPuhelinnumero] = useState('');
   const [selectedSlots, setSelectedSlots] = useState<string[]>([]);
+  const [lisavastaus, setLisavastaus] = useState<'' | 'Kyllä' | 'Ei'>('');
+  const lisakysymys = event.lisakysymys?.trim() || '';
   const [tietosuojaHyvaksytty, setTietosuojaHyvaksytty] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -103,6 +105,11 @@ export default function BookingForm({ event, onSuccess, onBack }: Props) {
 
     if (selectedSlots.length === 0) {
       setError('Valitse vähintään yksi aikaslotti.');
+      return;
+    }
+
+    if (lisakysymys && !lisavastaus) {
+      setError(`Vastaa kysymykseen: ${lisakysymys}`);
       return;
     }
 
@@ -123,6 +130,7 @@ export default function BookingForm({ event, onSuccess, onBack }: Props) {
           eventName: event.name,
           date: event.date,
           selectedSlots,
+          lisavastaus,
         }),
       });
 
@@ -198,6 +206,27 @@ export default function BookingForm({ event, onSuccess, onBack }: Props) {
           />
         </div>
 
+        {lisakysymys && (
+          <fieldset>
+            <legend className="block text-sm font-medium text-gray-700 mb-2">{lisakysymys}</legend>
+            <div className="flex gap-6">
+              {(['Kyllä', 'Ei'] as const).map((v) => (
+                <label key={v} className="flex items-center gap-2 text-sm text-gray-700 cursor-pointer">
+                  <input
+                    type="radio"
+                    name="lisavastaus"
+                    value={v}
+                    checked={lisavastaus === v}
+                    onChange={() => setLisavastaus(v)}
+                    className="h-4 w-4 accent-[var(--color-brand)] cursor-pointer"
+                  />
+                  {v}
+                </label>
+              ))}
+            </div>
+          </fieldset>
+        )}
+
         {/* Tietosuoja */}
         <div className="space-y-3">
           <TietosuojaAccordion />
@@ -222,7 +251,7 @@ export default function BookingForm({ event, onSuccess, onBack }: Props) {
 
         <button
           type="submit"
-          disabled={loading || selectedSlots.length === 0 || !tietosuojaHyvaksytty}
+          disabled={loading || selectedSlots.length === 0 || !tietosuojaHyvaksytty || (!!lisakysymys && !lisavastaus)}
           className="w-full bg-[var(--color-brand)] text-white font-medium py-2.5 rounded-lg hover:bg-[var(--color-brand-dark)] disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
         >
           {loading ? 'Varataan...' : `Vahvista varaus${selectedSlots.length > 0 ? ` (${selectedSlots.length} slotti${selectedSlots.length !== 1 ? 'a' : ''})` : ''}`}
