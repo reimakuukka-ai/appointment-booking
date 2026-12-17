@@ -65,19 +65,28 @@ export async function POST(request: NextRequest) {
       return { startTime, endTime: slot?.endTime ?? '' };
     });
 
-    await addBookings({
-      name: name.trim(),
-      email: email.trim(),
-      puhelinnumero: puhelinnumero?.trim() || '',
-      eventName,
-      date,
-      selectedSlots,
-      paikkakunta: event.paikkakunta,
-      osoite: event.osoite,
-      slotDetails,
-      lisakysymys,
-      lisavastaus: lisakysymys ? lisavastaus : '',
-    });
+    // Apps Script tarkistaa saatavuuden uudelleen lukon alla (samanaikaiset varaajat);
+    // sen hylkäysviestit ovat käyttäjälle tarkoitettuja, sisäiset virheet alkavat "Virhe:".
+    try {
+      await addBookings({
+        name: name.trim(),
+        email: email.trim(),
+        puhelinnumero: puhelinnumero?.trim() || '',
+        eventName,
+        date,
+        selectedSlots,
+        paikkakunta: event.paikkakunta,
+        osoite: event.osoite,
+        slotDetails,
+        lisakysymys,
+        lisavastaus: lisakysymys ? lisavastaus : '',
+      });
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AppsScriptError' && !err.message.startsWith('Virhe:')) {
+        return NextResponse.json({ error: err.message }, { status: 409 });
+      }
+      throw err;
+    }
 
     return NextResponse.json(
       { message: 'Varaus onnistui! Saat vahvistuksen sähköpostiin.' },

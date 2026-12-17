@@ -36,6 +36,20 @@ var CONFIG = {
 //      FALSE      = kumpikaan ei tapahdu tälle tapahtumalle (järjestäjän
 //                   oma päivittäinen yhteenvetoviesti lähtee silti aina).
 
+// Käyttäjän syöttämä teksti sheettiin: Sheets tulkitsee =, +, - ja @ -alkuiset
+// arvot kaavoiksi (esim. =IMPORTXML voisi vuotaa muiden varaajien tiedot).
+// Etumerkki ' pakottaa arvon tekstiksi eikä näy solun arvossa.
+function safeCell(value) {
+  var s = String(value || '');
+  return /^[=+\-@]/.test(s) ? "'" + s : s;
+}
+
+function jsonOut(obj) {
+  return ContentService
+    .createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
 function generateSlots(startTime, endTime, durationMin) {
   var slots = [];
   var parts = startTime.split(':');
@@ -65,6 +79,12 @@ function doGet(e) {
     return getMyBookings(params.email, params.code);
   }
 
+  return jsonOut({ events: getUpcomingEvents() });
+}
+
+// Tulevat, varaussivulle ruksatut tapahtumat ja slottien vapaat paikat.
+// Käytetään sekä doGetissä että doPostin saatavuustarkistuksessa.
+function getUpcomingEvents() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var eventSheet = ss.getSheetByName('Tapahtumat');
   var bookingSheet = ss.getSheetByName('Varaukset');
@@ -138,26 +158,33 @@ function doGet(e) {
     events.push({ name: name, date: date, maxSlotsPerBooking: maxSlotsPerBooking, paikkakunta: paikkakunta, osoite: osoite, kuvaus: kuvaus, lisakysymys: lisakysymys, slots: slots });
   }
 
-  return ContentService
-    .createTextOutput(JSON.stringify({ events: events }))
-    .setMimeType(ContentService.MimeType.JSON);
+  return events;
 }
 
 // ---- Vahvistuskoodi ----
+
+// Koodit-sarakkeet: A sähköposti, B koodi, C vanhenee, D lähetetty, E väärät arvaukset
+var MAX_CODE_GUESSES = 5;
 
 function isCodeValid(email, code) {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var codeSheet = ss.getSheetByName('Koodit');
   var data = codeSheet.getDataRange().getValues();
   var now = new Date();
+  var activeRows = []; // tämän sähköpostin voimassa olevat koodirivit
   for (var i = 1; i < data.length; i++) {
     var row = data[i];
-    if (String(row[0]).toLowerCase() === email.toLowerCase() &&
-        String(row[1]) === String(code) &&
-        row[2] instanceof Date && row[2] > now) {
-      return true;
-    }
+    if (String(row[0]).toLowerCase() !== String(email).toLowerCase()) continue;
+    if (!(row[2] instanceof Date) || row[2] <= now) continue;
+    var guesses = parseInt(row[4]) || 0;
+    if (guesses >= MAX_CODE_GUESSES) continue; // liikaa vääriä arvauksia → koodi kuollut
+    if (String(row[1]) === String(code)) return true;
+    activeRows.push({ rowNum: i + 1, guesses: guesses });
   }
+  // Väärä koodi: kasvata arvauslaskuria, ettei koodia voi arvata kokeilemalla
+  activeRows.forEach(function(r) {
+    codeSheet.getRange(r.rowNum, 5).setValue(r.guesses + 1);
+  });
   return false;
 }
 
@@ -193,14 +220,18 @@ function sendVerificationCode(email) {
   var code = String(Math.floor(100000 + Math.random() * 900000));
   var expires = new Date(now.getTime() + 15 * 60 * 1000);
 
-  // Poista vanhat koodit tälle sähköpostille
+  // Poista tämän sähköpostin yli tunnin vanhat koodirivit. Tuoreemmat jätetään,
+  // jotta yllä oleva rate limit voi laskea ne (aiemmin kaikki poistettiin, jolloin
+  // laskuri ei koskaan ylittänyt yhtä).
   for (var i = data.length - 1; i >= 1; i--) {
-    if (String(data[i][0]).toLowerCase() === email.toLowerCase()) {
+    var sent = data[i][3];
+    if (String(data[i][0]).toLowerCase() === email.toLowerCase() &&
+        !(sent instanceof Date && sent > oneHourAgo)) {
       codeSheet.deleteRow(i + 1);
     }
   }
 
-  codeSheet.appendRow([email, code, expires, now]); // D = lähetysaika rate limitiä varten
+  codeSheet.appendRow([safeCell(email), code, expires, now, 0]); // D = lähetysaika, E = väärät arvaukset
 
   GmailApp.sendEmail(email, 'Vahvistuskoodi - Omat varaukset',
     'Hei!\n\nVahvistuskoodisi on: ' + code + '\n\nKoodi on voimassa 15 minuuttia.\n\nJos et pyytanyt koodia, voit jattaa taman viestin huomiotta.',
@@ -280,8 +311,7 @@ function cancelBooking(email, code, bookingId) {
 
 function toICalDateTime(dateStr, timeStr) {
   var d = dateStr.replace(/-/g, '');
-  var t = timeStr.replace(':', '') + '00';
-  return d + 'T' + t + '00';
+  return d + 'T' + timeStr.replace(':', '') + '00'; // esim. 20261209T100000
 }
 
 function buildIcal(eventName, date, slots, location) {
@@ -464,7 +494,14 @@ function sendEventDaySummary() {
         body += participants[p].aika + ' — ' + participants[p].nimi + ' | ' + participants[p].puhelin
           + (lisakysymys ? ' | ' + (participants[p].lisavastaus || '—') : '') + '\n';
       }
-      body += '\nYhteensä: ' + participants.length + ' osallistujaa\n';
+      // Sama henkilö voi olla usealla slottirivillä — yksi viesti ja yksi laskenta per sähköposti
+      var uniqueEmails = [];
+      participants.forEach(function(pt) {
+        var em = pt.email.toLowerCase();
+        if (uniqueEmails.indexOf(em) === -1) uniqueEmails.push(em);
+      });
+      body += '\nYhteensä: ' + uniqueEmails.length + ' osallistujaa'
+        + (uniqueEmails.length !== participants.length ? ' (' + participants.length + ' aikaslottivarausta)' : '') + '\n';
       if (lisakysymys) {
         // Sama henkilö voi olla usealla slottirivillä — lasketaan sähköpostin perusteella kerran
         var kylla = {};
@@ -489,8 +526,8 @@ function sendEventDaySummary() {
         }
         participantBody += '\nNähdään tänään!\n';
 
-        for (var p3 = 0; p3 < participants.length; p3++) {
-          GmailApp.sendEmail(participants[p3].email, participantSubject, participantBody, { name: CONFIG.SENDER_NAME });
+        for (var p3 = 0; p3 < uniqueEmails.length; p3++) {
+          GmailApp.sendEmail(uniqueEmails[p3], participantSubject, participantBody, { name: CONFIG.SENDER_NAME });
         }
       }
     }
@@ -680,6 +717,87 @@ function syncTapahtumatKalenteriin() {
   }
 }
 
+// ---- Uusi varaus ----
+
+function createBooking(body) {
+  var name = String(body.name || '').trim();
+  var email = String(body.email || '').trim();
+  var eventName = String(body.eventName || '');
+  var date = String(body.date || ''); // yyyy-MM-dd
+  var selectedSlots = body.selectedSlots;
+  var puhelinnumero = String(body.puhelinnumero || '').trim();
+
+  if (!name || !email || !eventName || !date || !Array.isArray(selectedSlots) || selectedSlots.length === 0) {
+    return jsonOut({ error: 'Puuttuvat kentat.' });
+  }
+
+  // Lukko: saatavuuden tarkistus ja kirjoitus tehdään yhtenä kokonaisuutena,
+  // jotta kaksi samanaikaista varaajaa ei saa samaa viimeistä paikkaa.
+  // Tarkistus tehdään täällä eikä vain Next.js:ssä, koska Apps Script -URL
+  // on julkinen ja siihen voi lähettää pyyntöjä suoraan.
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  var event, slots, lisavastaus;
+  try {
+    event = getUpcomingEvents().filter(function(ev) {
+      return ev.name === eventName && ev.date === date;
+    })[0];
+    if (!event) return jsonOut({ error: 'Tapahtumaa ei loydy.' });
+
+    var unique = selectedSlots.filter(function(s, i) { return selectedSlots.indexOf(s) === i; });
+    if (unique.length !== selectedSlots.length || unique.length > event.maxSlotsPerBooking) {
+      return jsonOut({ error: 'Voit varata enintaan ' + event.maxSlotsPerBooking + ' aikaslottia kerralla.' });
+    }
+
+    slots = [];
+    for (var i = 0; i < unique.length; i++) {
+      var slot = event.slots.filter(function(s) { return s.startTime === unique[i]; })[0];
+      if (!slot || slot.available <= 0) {
+        return jsonOut({ error: 'Aikaslotti ' + unique[i] + ' on jo taynna. Valitse toinen aika.' });
+      }
+      slots.push({ startTime: slot.startTime, endTime: slot.endTime });
+    }
+
+    lisavastaus = '';
+    if (event.lisakysymys) {
+      lisavastaus = body.lisavastaus;
+      if (lisavastaus !== 'Kyllä' && lisavastaus !== 'Ei') {
+        return jsonOut({ error: 'Vastaa kysymykseen: ' + event.lisakysymys });
+      }
+    }
+
+    var bookingSheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Varaukset');
+    var timestamp = new Date().toISOString();
+    var dp = date.split('-');
+    var formattedDate = dp[2] + '.' + dp[1] + '.' + dp[0]; // DD.MM.YYYY tallennusta varten
+    for (var j = 0; j < slots.length; j++) {
+      bookingSheet.appendRow([safeCell(name), safeCell(email), safeCell(eventName),
+        formattedDate + ' ' + slots[j].startTime, timestamp, false,
+        safeCell(puhelinnumero), lisavastaus]);
+    }
+    SpreadsheetApp.flush(); // seuraava lukon saaja näkee nämä rivit
+  } finally {
+    lock.releaseLock();
+  }
+
+  // Varaus on tallessa. Sähköposti- tai kalenterivirhe (esim. Gmailin päiväkiintiö)
+  // ei saa näkyä käyttäjälle epäonnistumisena, muuten hän varaa uudelleen ja
+  // syntyy tuplavaraus. Virhe näkyy Apps Scriptin Executions-lokissa.
+  try {
+    sendConfirmationEmail(email, name, eventName, date, slots, event.paikkakunta, event.osoite, event.lisakysymys, lisavastaus);
+  } catch (err) {
+    console.error('Vahvistusviestin lahetys epaonnistui: ' + err.message);
+  }
+  try {
+    var location = [event.osoite, event.paikkakunta].filter(Boolean).join(', ');
+    addToGoogleCalendar(CONFIG.ORGANIZER_EMAIL, eventName, date, slots, location);
+  } catch (err) {
+    console.error('Kalenterikutsun luonti epaonnistui: ' + err.message);
+  }
+
+  return jsonOut({ message: 'Varaus onnistui!' });
+}
+
 // ---- doPost ----
 
 function doPost(e) {
@@ -694,46 +812,7 @@ function doPost(e) {
       return cancelBooking(body.email, body.code, body.bookingId);
     }
 
-    // Uusi varaus
-    var name = body.name;
-    var email = body.email;
-    var eventName = body.eventName;
-    var date = body.date;
-    var selectedSlots = body.selectedSlots;
-    var paikkakunta = body.paikkakunta || '';
-    var osoite = body.osoite || '';
-    var slotDetails = body.slotDetails || [];
-
-    if (!name || !email || !eventName || !date || !selectedSlots || selectedSlots.length === 0) {
-      return ContentService
-        .createTextOutput(JSON.stringify({ error: 'Puuttuvat kentat.' }))
-        .setMimeType(ContentService.MimeType.JSON);
-    }
-
-    var ss = SpreadsheetApp.getActiveSpreadsheet();
-    var bookingSheet = ss.getSheetByName('Varaukset');
-    var timestamp = new Date().toISOString();
-
-    var puhelinnumero = body.puhelinnumero || '';
-    var lisakysymys = body.lisakysymys || '';
-    var lisavastaus = body.lisavastaus || ''; // 'Kyllä' / 'Ei' / ''
-    // Muunna päivämäärä DD.MM.YYYY-muotoon tallennusta varten
-    var dateParts = date.split('-');
-    var formattedDate = dateParts.length === 3
-      ? dateParts[2] + '.' + dateParts[1] + '.' + dateParts[0]
-      : date;
-    for (var i = 0; i < selectedSlots.length; i++) {
-      bookingSheet.appendRow([name, email, eventName, formattedDate + ' ' + selectedSlots[i], timestamp, false, puhelinnumero, lisavastaus]);
-    }
-
-    sendConfirmationEmail(email, name, eventName, date, slotDetails, paikkakunta, osoite, lisakysymys, lisavastaus);
-
-    var location = [osoite, paikkakunta].filter(Boolean).join(', ');
-    addToGoogleCalendar(CONFIG.ORGANIZER_EMAIL, eventName, date, slotDetails, location);
-
-    return ContentService
-      .createTextOutput(JSON.stringify({ message: 'Varaus onnistui!' }))
-      .setMimeType(ContentService.MimeType.JSON);
+    return createBooking(body);
 
   } catch (err) {
     return ContentService

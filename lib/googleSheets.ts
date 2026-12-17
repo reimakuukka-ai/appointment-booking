@@ -90,7 +90,11 @@ export async function addBookings(booking: BookingRequest): Promise<void> {
     redirect: 'follow',
   });
   const data = await res.json();
-  if (data.error) throw new Error(data.error);
+  if (data.error) {
+    const err = new Error(data.error);
+    err.name = 'AppsScriptError'; // Apps Scriptin oma vastaus, ei verkko-/parsintavirhe
+    throw err;
+  }
 }
 
 export async function sendVerificationCode(email: string): Promise<void> {
